@@ -1,0 +1,16 @@
+[Unit]
+Description=NodeMCU Telegram Bot + Web Server
+After=network.target
+
+[Service]
+Type=simple
+User=evgen
+WorkingDirectory=/home/evgen/nodemcu-bot
+EnvironmentFile=/home/evgen/nodemcu-bot/.env
+Environment=PATH=/home/evgen/nodemcu-bot/venv310/bin
+ExecStart=/home/evgen/nodemcu-bot/venv310/bin/python mcu_bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

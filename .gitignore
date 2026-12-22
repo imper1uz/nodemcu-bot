@@ -1,0 +1,16 @@
+.env
+*.db
+__pycache__/
+*.pyc
+venv*/
+backups/
+*.log
+graph.png
+mcu_bot.py1
+mcu_bot.py2
+mcu_bot.py3
+mcu_bot.py.new
+mcu_bot.py.new2
+mcu_bot.py.save
+mcu_bot.py.save.1
+mcu_bot.service.bak.txt
