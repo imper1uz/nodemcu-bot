@@ -878,7 +878,10 @@ def handle_text(update: Update, context: CallbackContext):
         return send_users(update, context)
 
     register_user(update)
-    reply(update, "Не понял запрос. Используйте кнопки ниже или /help.")
+    # В группах не отвечаем на произвольный текст, чтобы не спамить.
+    chat = update.effective_chat
+    if chat and chat.type == "private":
+        reply(update, "Не понял запрос. Используйте кнопки ниже или /help.")
 
 
 # Command wrappers (also support args)
