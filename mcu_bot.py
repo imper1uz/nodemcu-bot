@@ -286,7 +286,7 @@ def set_subscription(chat_id, subscribed):
     return changed
 
 
-def get_subscribed_chat_ids(include_admin=True):
+def get_subscribed_chat_ids(include_admin=True, private_only=True):
     conn = get_users_conn()
     cur = conn.cursor()
     if include_admin:
@@ -295,9 +295,19 @@ def get_subscribed_chat_ids(include_admin=True):
         cur.execute("SELECT DISTINCT chat_id FROM users WHERE subscribed=1")
     rows = [r[0] for r in cur.fetchall()]
     conn.close()
-    if include_admin and ADMIN_ID not in rows:
+    # Авто-уведомления не должны слать в группы/каналы (у них отрицательный chat_id).
+    if private_only:
+        rows = [cid for cid in rows if isinstance(cid, int) and cid > 0]
+    if include_admin and ADMIN_ID not in rows and ((ADMIN_ID > 0) or not private_only):
         rows.append(ADMIN_ID)
-    return rows
+    # dedupe
+    seen = set()
+    out = []
+    for cid in rows:
+        if cid not in seen:
+            seen.add(cid)
+            out.append(cid)
+    return out
 
 
 def get_user_stats():
@@ -507,8 +517,8 @@ def send_to_chat(chat_id, text):
         logger.exception("Failed to send message to %s", chat_id)
 
 
-def notify_subscribers(text, include_admin=True):
-    for chat_id in get_subscribed_chat_ids(include_admin=include_admin):
+def notify_subscribers(text, include_admin=True, private_only=True):
+    for chat_id in get_subscribed_chat_ids(include_admin=include_admin, private_only=private_only):
         send_to_chat(chat_id, text)
 
 
@@ -760,7 +770,10 @@ def send_alerts_on(update: Update, context: CallbackContext):
     register_user(update)
     chat_id = update.effective_chat.id
     set_subscription(chat_id, True)
-    reply(update, "🔔 Уведомления включены (обрыв/восстановление, резкие изменения, мороз, ежедневный отчёт).")
+    if chat_id < 0:
+        reply(update, "🔔 Подписка сохранена, но авто-уведомления сейчас отправляются только в личные чаты с ботом (не в группы).") 
+    else:
+        reply(update, "🔔 Уведомления включены (обрыв/восстановление, резкие изменения, мороз, ежедневный отчёт).")
 
 
 def send_alerts_off(update: Update, context: CallbackContext):
