@@ -138,7 +138,7 @@ HELP_TEXT = (
     "• 📈 24ч/7д/30д — график за период\n"
     "• 📊 24ч/7д — мин/макс/средняя за период\n"
     "• 🕘 История — последние измерения\n"
-    "• 🔔/🔕 — подписка на уведомления (обрыв/восстановление, мороз, резкое изменение, утренний отчёт)\n"
+    "• 🔔/🔕 — подписка на уведомления (обрыв/восстановление, мороз, резкое изменение)\n"
     "• ℹ️ Как устроено — описание системы\n\n"
     "Команды тоже работают: /start /temp /status /refresh /graph /stats /history /help /alerts /howto /users"
 )
@@ -631,30 +631,8 @@ def poll_sensor_once():
 
 
 def maybe_send_daily_report(now_utc):
-    local_now = now_utc + LOCAL_OFFSET
-    # trigger once per day around configured time (window covers poll interval)
-    if local_now.hour != DAILY_REPORT_HOUR or local_now.minute < DAILY_REPORT_MINUTE or local_now.minute >= DAILY_REPORT_MINUTE + 10:
-        return
-    today = local_now.date().isoformat()
-    if runtime_state.get("last_daily_report_date") == today:
-        return
-    rows = get_temp_rows_since(timedelta(hours=24))
-    stats = compute_stats(rows)
-    if not stats:
-        return
-    runtime_state["last_daily_report_date"] = today
-    set_state_value("last_daily_report_date", today)
-    current = f"{cache['temperature']:.2f} °C" if cache.get('temperature') is not None else "нет актуальных данных"
-    msg = (
-        f"📅 Ежедневный отчёт ({local_now.strftime('%d.%m.%Y')})\n"
-        f"За последние 24 часа:\n"
-        f"• Мин: {stats['min']:.2f} °C\n"
-        f"• Макс: {stats['max']:.2f} °C\n"
-        f"• Средняя: {stats['avg']:.2f} °C\n"
-        f"• Измерений: {stats['count']}\n"
-        f"Сейчас: {current}"
-    )
-    notify_subscribers(msg)
+    """Ежедневные автоотчёты отключены (по запросу пользователя)."""
+    return
 
 
 def monitor_loop():
@@ -773,7 +751,7 @@ def send_alerts_on(update: Update, context: CallbackContext):
     if chat_id < 0:
         reply(update, "🔔 Подписка сохранена, но авто-уведомления сейчас отправляются только в личные чаты с ботом (не в группы).") 
     else:
-        reply(update, "🔔 Уведомления включены (обрыв/восстановление, резкие изменения, мороз, ежедневный отчёт).")
+        reply(update, "🔔 Уведомления включены (обрыв/восстановление, резкие изменения, мороз).")
 
 
 def send_alerts_off(update: Update, context: CallbackContext):
