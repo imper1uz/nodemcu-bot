@@ -501,8 +501,13 @@ def get_keyboard(chat_id):
 
 
 def reply(update: Update, text: str):
-    chat_id = update.effective_chat.id
-    update.message.reply_text(text, reply_markup=get_keyboard(chat_id))
+    chat = update.effective_chat
+    chat_id = chat.id
+    # В группах не показываем постоянную клавиатуру (иначе она всплывает у всех участников).
+    if chat and chat.type == "private":
+        update.message.reply_text(text, reply_markup=get_keyboard(chat_id))
+    else:
+        update.message.reply_text(text)
 
 
 def send_to_chat(chat_id, text):
@@ -727,11 +732,13 @@ def send_graph_period(update: Update, context: CallbackContext, period_key="24h"
     register_user(update)
     period = PERIODS.get(period_key, PERIODS["24h"])
     img = generate_graph(period_key)
-    chat_id = update.effective_chat.id
+    chat = update.effective_chat
+    chat_id = chat.id
+    markup = get_keyboard(chat_id) if chat and chat.type == "private" else None
     if img is None:
-        update.message.reply_text(f"Недостаточно данных для графика за {period['label']}.", reply_markup=get_keyboard(chat_id))
+        update.message.reply_text(f"Недостаточно данных для графика за {period['label']}.", reply_markup=markup)
         return
-    update.message.reply_photo(photo=img, caption=f"График температуры за {period['label']}", reply_markup=get_keyboard(chat_id))
+    update.message.reply_photo(photo=img, caption=f"График температуры за {period['label']}", reply_markup=markup)
 
 
 def send_howto(update: Update, context: CallbackContext):
@@ -825,11 +832,17 @@ def send_users(update: Update, context: CallbackContext):
 
 def cmd_start(update: Update, context: CallbackContext):
     register_user(update)
-    chat_id = update.effective_chat.id
-    update.message.reply_text(
-        "Выберите действие кнопкой ниже (или используйте /help):",
-        reply_markup=get_keyboard(chat_id),
-    )
+    chat = update.effective_chat
+    chat_id = chat.id
+    if chat and chat.type == "private":
+        update.message.reply_text(
+            "Выберите действие кнопкой ниже (или используйте /help):",
+            reply_markup=get_keyboard(chat_id),
+        )
+    else:
+        update.message.reply_text(
+            "В группах кнопки не показываю, чтобы не раскрывать меню у всех. Используйте команды: /temp /status /graph /stats /history /help"
+        )
 
 
 def handle_text(update: Update, context: CallbackContext):
