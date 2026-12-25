@@ -44,6 +44,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
+if not TELEGRAM_TOKEN:
+    raise RuntimeError("TELEGRAM_TOKEN is not set (add it to .env or environment)")
 NODEMCU_IP = os.getenv("NODEMCU_IP", "192.168.1.212")
 NODEMCU_URL = os.getenv("NODEMCU_URL", f"http://{NODEMCU_IP}/api/info")
 
@@ -162,6 +164,7 @@ runtime_state = {
     "last_daily_report_date": None,
 }
 state_lock = threading.Lock()
+graph_lock = threading.Lock()
 bot_instance = None
 bot_lock = threading.Lock()
 
@@ -258,11 +261,11 @@ def register_user(update: Update):
         INSERT INTO users (chat_id, user_id, first_name, username, last_seen, subscribed, is_admin)
         VALUES (?, ?, ?, ?, ?, 1, ?)
         ON CONFLICT(user_id) DO UPDATE SET
-            chat_id=excluded.chat_id,
+            chat_id=CASE WHEN excluded.chat_id > 0 THEN excluded.chat_id ELSE users.chat_id END,
             first_name=excluded.first_name,
             username=excluded.username,
             last_seen=excluded.last_seen,
-            is_admin=excluded.is_admin
+            is_admin=CASE WHEN excluded.chat_id > 0 THEN excluded.is_admin ELSE users.is_admin END
         """,
         (
             chat_id,
@@ -446,6 +449,12 @@ def compute_stats(rows):
 
 
 def generate_graph(period_key="24h"):
+    # matplotlib (pyplot) не потокобезопасен: графики рисуются под общей блокировкой.
+    with graph_lock:
+        return _generate_graph_locked(period_key)
+
+
+def _generate_graph_locked(period_key="24h"):
     period = PERIODS.get(period_key, PERIODS["24h"])
     rows = get_temp_rows_since(period["delta"])
     if len(rows) < 1:
@@ -664,8 +673,11 @@ def handle_successful_poll(temp, now_utc):
 def handle_poll_error(err):
     cache["last_error"] = str(err)
     logger.warning("Poll error: %s", err)
-    if is_data_stale() and not runtime_state.get("stale_notified"):
-        runtime_state["stale_notified"] = True
+    with state_lock:
+        should_notify = is_data_stale() and not runtime_state.get("stale_notified")
+        if should_notify:
+            runtime_state["stale_notified"] = True
+    if should_notify:
         set_state_value("stale_notified", "1")
         last_update = cache.get("last_update") or "нет данных"
         notify_subscribers(
@@ -727,7 +739,7 @@ def send_temp(update: Update, context: CallbackContext):
     if temp is None:
         reply(update, "❌ Нет актуальных данных о температуре. Используйте кнопку ‘Статус’ или /status.")
         return
-    stale_note = "\n⚠️ Данные не обновлялись более 30 минут!" if is_data_stale() else ""
+    stale_note = f"\n⚠️ Данные не обновлялись более {DATA_STALE_MINUTES} минут!" if is_data_stale() else ""
     msg = (
         f"🌡 Температура воздуха на {SENSOR_LOCATION}: {temp:.2f} °C\n"
         f"🔟 Датчик установлен на уровне {SENSOR_FLOOR} этажа\n"
@@ -813,16 +825,19 @@ def send_help(update: Update, context: CallbackContext):
 def send_alerts_on(update: Update, context: CallbackContext):
     register_user(update)
     chat_id = update.effective_chat.id
-    set_subscription(chat_id, True)
     if chat_id < 0:
-        reply(update, "🔔 Подписка сохранена, но авто-уведомления сейчас отправляются только в личные чаты с ботом (не в группы).") 
-    else:
-        reply(update, "🔔 Уведомления включены (обрыв/восстановление, резкие изменения, мороз).")
+        reply(update, "Авто-уведомления отправляются только в личные чаты. Напишите мне в личку и нажмите 🔔 «Вкл. уведомления» или /alerts on.")
+        return
+    set_subscription(chat_id, True)
+    reply(update, "🔔 Уведомления включены (обрыв/восстановление, резкие изменения, мороз).")
 
 
 def send_alerts_off(update: Update, context: CallbackContext):
     register_user(update)
     chat_id = update.effective_chat.id
+    if chat_id < 0:
+        reply(update, "В группах уведомления не отправляются. Отключить личную подписку можно в личном чате с ботом.")
+        return
     set_subscription(chat_id, False)
     reply(update, "🔕 Уведомления выключены для этого чата. Кнопки и команды продолжат работать.")
 
@@ -886,7 +901,17 @@ def send_users(update: Update, context: CallbackContext):
     text += "\n".join([l for _, l in today_users]) if today_users else "Нет активных пользователей сегодня"
     text += "\n\n👥 Пользователи, активные вчера и ранее:\n"
     text += "\n".join([l for _, l in older_users]) if older_users else "Нет пользователей за вчера и ранее"
-    reply(update, text)
+    # Telegram ограничивает сообщение 4096 символами — делим по строкам при необходимости.
+    chunk = ""
+    for line in text.split("\n"):
+        candidate = (chunk + "\n" + line) if chunk else line
+        if len(candidate) > 3800:
+            reply(update, chunk)
+            chunk = line
+        else:
+            chunk = candidate
+    if chunk:
+        reply(update, chunk)
 
 
 def cmd_start(update: Update, context: CallbackContext):
@@ -914,6 +939,31 @@ def handle_text(update: Update, context: CallbackContext):
     if not update.message or not update.message.text:
         return
     text = update.message.text.strip()
+    chat = update.effective_chat
+
+    # В группах реагируем только на безопасные кнопки просмотра (если кто-то нажал старую клавиатуру).
+    if chat and chat.type != "private":
+        if text == BTN_TEMP:
+            return send_temp(update, context)
+        if text == BTN_STATUS:
+            return send_status(update, context)
+        if text == BTN_GRAPH_24H:
+            return send_graph_period(update, context, "24h")
+        if text == BTN_STATS_24H:
+            return send_stats_period(update, context, "24h")
+        if text == BTN_HISTORY:
+            return send_history(update, context)
+        if text == BTN_HELP:
+            return send_help(update, context)
+        register_user(update)
+        all_buttons = {
+            BTN_TEMP, BTN_STATUS, BTN_REFRESH, BTN_GRAPH_24H, BTN_GRAPH_7D, BTN_GRAPH_30D,
+            BTN_STATS_24H, BTN_STATS_7D, BTN_HISTORY, BTN_HOWTO, BTN_HELP,
+            BTN_ALERTS_ON, BTN_ALERTS_OFF, BTN_ADMIN, BTN_USERS,
+        }
+        if text in all_buttons:
+            reply(update, "В группах используйте команды: /temp /status /graph /stats /history /help")
+        return
 
     if text == BTN_TEMP:
         return send_temp(update, context)
