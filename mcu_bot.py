@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 
 import io
+import json
 import logging
 import os
 import sqlite3
@@ -15,7 +16,7 @@ import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import requests
 from flask import Flask, jsonify, request, send_file
-from telegram import ReplyKeyboardMarkup, Update
+from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.ext import CallbackContext, CommandHandler, Filters, MessageHandler, Updater
 
 # -------------------
@@ -508,6 +509,8 @@ def reply(update: Update, text: str):
         update.message.reply_text(text, reply_markup=get_keyboard(chat_id))
     else:
         update.message.reply_text(text)
+        if chat_id < 0:
+            remove_group_keyboard(chat_id)
 
 
 def send_to_chat(chat_id, text):
@@ -525,6 +528,62 @@ def send_to_chat(chat_id, text):
 def notify_subscribers(text, include_admin=True, private_only=True):
     for chat_id in get_subscribed_chat_ids(include_admin=include_admin, private_only=private_only):
         send_to_chat(chat_id, text)
+
+
+CLEANED_GROUPS_FILE = os.path.join(BASE_DIR, "group_keyboard_cleaned.json")
+_cleanup_lock = threading.Lock()
+
+
+def load_cleaned_groups():
+    try:
+        with open(CLEANED_GROUPS_FILE, "r", encoding="utf-8") as f:
+            return set(json.load(f))
+    except Exception:
+        return set()
+
+
+def save_cleaned_groups(ids):
+    try:
+        with open(CLEANED_GROUPS_FILE, "w", encoding="utf-8") as f:
+            json.dump(sorted(int(x) for x in ids), f)
+    except Exception:
+        logger.warning("Cannot save group keyboard cleanup state", exc_info=True)
+
+
+def remove_group_keyboard(chat_id):
+    """Один раз скрывает залипшую меню-клавиатуру у всех участников группы."""
+    with _cleanup_lock:
+        cleaned = load_cleaned_groups()
+        if chat_id in cleaned:
+            return
+        with bot_lock:
+            bot = bot_instance
+        if not bot:
+            return
+        try:
+            bot.send_message(
+                chat_id=chat_id,
+                text="Меню-клавиатура отключена в этой группе. Используйте команды: /temp /status /graph /stats /history /help",
+                reply_markup=ReplyKeyboardRemove(),
+            )
+            cleaned.add(chat_id)
+            save_cleaned_groups(cleaned)
+            logger.info("Removed stale reply keyboard in group %s", chat_id)
+        except Exception:
+            logger.exception("Failed to remove reply keyboard in group %s", chat_id)
+
+
+def cleanup_group_keyboards():
+    """Убираем старые клавиатуры в группах, где бот работал до отключения меню."""
+    conn = get_users_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT DISTINCT chat_id FROM users")
+        group_ids = [r[0] for r in cur.fetchall() if isinstance(r[0], int) and r[0] < 0]
+    finally:
+        conn.close()
+    for chat_id in group_ids:
+        remove_group_keyboard(chat_id)
 
 
 # -------------------
@@ -841,8 +900,14 @@ def cmd_start(update: Update, context: CallbackContext):
         )
     else:
         update.message.reply_text(
-            "В группах кнопки не показываю, чтобы не раскрывать меню у всех. Используйте команды: /temp /status /graph /stats /history /help"
+            "В группах кнопки не показываю, чтобы не раскрывать меню у всех. Используйте команды: /temp /status /graph /stats /history /help",
+            reply_markup=ReplyKeyboardRemove(),
         )
+        if chat_id < 0:
+            with _cleanup_lock:
+                cleaned = load_cleaned_groups()
+                cleaned.add(chat_id)
+                save_cleaned_groups(cleaned)
 
 
 def handle_text(update: Update, context: CallbackContext):
@@ -1119,6 +1184,7 @@ def main():
     with bot_lock:
         bot_instance = updater.bot
 
+    cleanup_group_keyboards()
     threading.Thread(target=monitor_loop, daemon=True, name="sensor-monitor").start()
     threading.Thread(target=run_flask, daemon=True, name="flask-web").start()
 
